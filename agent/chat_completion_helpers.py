@@ -2612,7 +2612,7 @@ class _StreamingCall(StreamingWaitMonitor):
         self.provider_tool_in_flight = {"yes": False}
         # Last REAL chunk; the monitor detects SSE-ping-only connections with it.
         self.last_chunk_time = {"t": time.time()}
-        self.prompt_progress: dict[str, Any] = {"progress": None, "t": 0.0}  # latest llama-server prompt progress
+        self.prompt_progress: dict[str, Any] = {"progress": None, "t": 0.0, "reading": False}  # latest local prompt progress
         # Shared by the socket read timeout (``_stream_timeouts``) and the stale
         # detector (``_resolve_stale_timeout``); None until resolved.
         self._stream_stale_timeout = None
@@ -2672,7 +2672,7 @@ class _StreamingCall(StreamingWaitMonitor):
             attempt_id = int(self.stream_attempt_state["current"])
         # Attempt-local: a dead attempt's prompt progress must not mask the next load notice, and
         # its tool name (died before any text) must not label a later partial stub or retry.
-        self.provider_tool_in_flight["yes"], self.prompt_progress["progress"] = False, None
+        self.provider_tool_in_flight["yes"], self.prompt_progress["progress"], self.prompt_progress["reading"] = False, None, False
         self.result["partial_tool_names"] = []
         return attempt_id
 
@@ -2755,14 +2755,36 @@ class _StreamingCall(StreamingWaitMonitor):
             # Delta-length estimate: ~3x cheaper than repr() per chunk.
             diag["bytes"] = int(diag.get("bytes", 0)) + _estimate_chunk_bytes(chunk)
 
+    @staticmethod
+    def _chunk_has_output(chunk) -> bool:
+        """True when *chunk* carries real model output or a finish reason (not a role-only lead chunk)."""
+        choices = getattr(chunk, "choices", None)
+        if choices is None and isinstance(chunk, dict):
+            choices = chunk.get("choices")
+        for choice in choices or ():
+            finish = choice.get("finish_reason") if isinstance(choice, dict) else getattr(choice, "finish_reason", None)
+            if finish:
+                return True
+            delta = choice.get("delta") if isinstance(choice, dict) else getattr(choice, "delta", None)
+            if delta is None:
+                continue
+            for field in ("content", "tool_calls", "reasoning_content", "reasoning", "refusal"):
+                value = delta.get(field) if isinstance(delta, dict) else getattr(delta, field, None)
+                if value:
+                    return True
+        return False
+
     def _take_chunk(self, diag, chunk, llamacpp: bool) -> bool:
-        """Count a real chunk; a llama-server prompt-progress chunk (True) is liveness, no first token."""
+        """Count a real chunk; a llama-server/Basalt prompt-progress chunk (True) is liveness, no first token."""
         progress = prompt_progress(chunk) if llamacpp else None
         if progress is None:
+            if self.prompt_progress.get("reading") and self._chunk_has_output(chunk):
+                self.prompt_progress["reading"] = False
             self._count_chunk(diag, chunk)
             return False
         self.last_chunk_time["t"] = now = time.time()
         self.prompt_progress["progress"], self.prompt_progress["t"] = progress, now
+        self.prompt_progress["reading"] = True
         self.agent._touch_activity("model reading the prompt")
         return True
 

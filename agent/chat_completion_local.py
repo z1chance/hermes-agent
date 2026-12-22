@@ -14,21 +14,46 @@ import urllib.request
 from typing import Optional
 from urllib.parse import urlparse, urlsplit
 
-from utils import env_int
+from utils import base_url_hostname, env_int
 
 logger = logging.getLogger(__name__)
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_local_basalt(provider: str, base_url: str) -> bool:
+    """True when *provider*/*base_url* targets a loopback ``custom:basalt`` server.
+
+    Basalt implements ``return_progress`` / ``prompt_progress`` SSE chunks, cancels generation on
+    SSE disconnect, and exposes ``GET /health`` returning HTTP 200. Uses ``utils.base_url_hostname``
+    (matching ``loopback_basalt`` in ``chat_completion_helpers.py``) and catches ``ValueError``
+    so malformed URLs safely return ``False``. Other ``custom:*`` providers and non-loopback
+    hosts are excluded so strict servers never receive unknown fields.
+    """
+    if str(provider or "").strip().lower() != "custom:basalt" or not base_url:
+        return False
+    try:
+        host = base_url_hostname(str(base_url))
+    except ValueError:
+        return False
+    return host in _LOOPBACK_HOSTS
+
+
 def _streams_llamacpp(agent) -> bool:
-    """True when this agent's chat requests go to llama-server: the managed server, or a
-    ``llamacpp`` provider endpoint. These requests always stream and ask for prompt progress
+    """True when this agent's chat requests go to llama-server (managed or ``llamacpp``) or a
+    loopback ``custom:basalt`` server. These requests always stream and ask for prompt progress
     (unless the user turned streaming off in config). A non-streamed request can't be cancelled
     through the router, so it would keep the server busy after Hermes gives up on it."""
     if getattr(agent, "api_mode", "") not in ("", "chat_completions"):
         return False
+    provider = str(getattr(agent, "provider", "") or "")
+    base_url = str(getattr(agent, "base_url", "") or "")
+    if _is_local_basalt(provider, base_url):
+        return True
     from hermes_cli.local_runtime.capabilities import is_managed_provider
 
-    return is_managed_provider(str(getattr(agent, "provider", "") or ""), str(getattr(agent, "base_url", "") or ""))
+    return is_managed_provider(provider, base_url)
 
 
 def stale_giveup() -> int:

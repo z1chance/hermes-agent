@@ -152,7 +152,12 @@ class StreamingWaitMonitor:
         m = self._mon
         state = getattr(self, "prompt_progress", None)
         diag = getattr(getattr(self, "clients", None), "diag", None)
-        first_token = isinstance(diag, dict) and bool(diag.get("first_chunk_at"))
+        # Basalt emits an empty role-only chunk before prefill, which stamps first_chunk_at early;
+        # keep showing prompt progress while progress chunks are actively arriving until real output lands.
+        first_token = (
+            not (state and state.get("reading"))
+            and isinstance(diag, dict) and bool(diag.get("first_chunk_at"))
+        )
         if not state or state["progress"] is None:
             return False
         if first_token:
