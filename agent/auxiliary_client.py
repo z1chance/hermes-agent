@@ -7236,6 +7236,14 @@ def _prepare_aux_request(
         tools=tools, timeout=effective_timeout, extra_body=effective_extra_body,
         reasoning_config=reasoning_config, base_url=base_info or resolved_base_url, task=task,
         no_progress_timeout=no_progress_timeout)
+    if route_info is not None:
+        _wire_effort = kwargs.get("reasoning_effort")
+        if _wire_effort is None and isinstance(kwargs.get("extra_body"), dict):
+            _rb = kwargs["extra_body"].get("reasoning")
+            if isinstance(_rb, dict):
+                _wire_effort = "none" if _rb.get("enabled") is False else _rb.get("effort")
+        if _wire_effort:
+            route_info["reasoning_effort"] = str(_wire_effort).strip().lower()
     layer_caller_headers(kwargs, extra_headers)
     # Convert image blocks for Anthropic-compatible endpoints (e.g. MiniMax)
     client_base = str(getattr(client, "base_url", "") or "")

@@ -6,6 +6,7 @@ must never import that module at module level (import cycle).
 
 from __future__ import annotations
 
+import math
 import uuid
 from typing import Any
 
@@ -15,10 +16,34 @@ from agent.model_metadata_token_memo import forget_message_token_memo
 
 def _safe_int(value: Any) -> int | None:
     """Best-effort integer coercion for telemetry fields."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _extract_usage_counts(response: Any) -> tuple[int | None, int | None]:
+    """Extract content-free (completion_tokens, reasoning_tokens) from an LLM response."""
+    if response is None:
+        return None, None
+    usage = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
+    if usage is None:
+        return None, None
+    get = lambda obj, key: obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+    raw_completion = get(usage, "completion_tokens")
+    completion = None if isinstance(raw_completion, bool) else _safe_int(raw_completion)
+    if completion is not None and completion < 0:
+        completion = None
+    details = get(usage, "completion_tokens_details")
+    raw_reasoning = get(details, "reasoning_tokens") if details is not None else None
+    if raw_reasoning is None:
+        raw_reasoning = get(usage, "reasoning_tokens")
+    reasoning = None if isinstance(raw_reasoning, bool) else _safe_int(raw_reasoning)
+    if reasoning is not None and reasoning < 0:
+        reasoning = None
+    return completion, reasoning
 
 
 class CompressionTelemetryMixin:
@@ -44,6 +69,7 @@ class CompressionTelemetryMixin:
             "effective_threshold": _safe_int(self.threshold_tokens), "protected_head_tokens": None,
             "protected_tail_tokens": None, "middle_window_tokens": None, "prellm_skip_count": 0,
             "aux_prompt_tokens": None, "aux_output_reservation": None, "aux_provider": "", "aux_model": "",
+            "completion_tokens": None, "reasoning_tokens": None, "reasoning_effort": None,
             "effective_aux_context": None, "fit_margin": None, "chunking": False, "chunk_count": 0,
             "total_duration_ms": None, "aux_call_duration_ms": None, "queue_wait_ms": None, "prompt_build_ms": None,
             "time_to_first_progress_ms": None, "summary_generation_ms": None, "commit_ms": None,
@@ -76,6 +102,7 @@ class CompressionTelemetryMixin:
         self, *, prompt_messages: list[dict[str, Any]], max_tokens: int | None, duration_ms: int,
         aux_provider: str | None = None, aux_model: str | None = None,
         effective_aux_context: int | None = None, phase_timings: dict[str, Any] | None = None,
+        response: Any = None, reasoning_effort: str | None = None,
     ) -> None:
         telemetry = getattr(self, "_active_compression_telemetry", None)
         if not isinstance(telemetry, dict):
@@ -94,6 +121,13 @@ class CompressionTelemetryMixin:
             telemetry["fit_margin"] = (telemetry["effective_aux_context"] - telemetry["aux_prompt_tokens"]
                                        - (telemetry["aux_output_reservation"] or 0))
         telemetry["aux_call_duration_ms"] = (telemetry.get("aux_call_duration_ms") or 0) + max(0, int(duration_ms))
+        completion_tokens, reasoning_tokens = _extract_usage_counts(response)
+        if completion_tokens is not None:
+            telemetry["completion_tokens"] = (telemetry.get("completion_tokens") or 0) + completion_tokens
+        if reasoning_tokens is not None:
+            telemetry["reasoning_tokens"] = (telemetry.get("reasoning_tokens") or 0) + reasoning_tokens
+        if reasoning_effort:
+            telemetry["reasoning_effort"] = str(reasoning_effort).strip().lower()
         for key in ("queue_wait_ms", "prompt_build_ms", "time_to_first_progress_ms", "summary_generation_ms", "commit_ms"):
             if not isinstance(phase_timings, dict) or key not in phase_timings:
                 continue

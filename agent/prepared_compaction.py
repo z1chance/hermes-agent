@@ -84,7 +84,7 @@ _SUMMARY_CALL_STATE = (
 )
 # Attempt telemetry the summary call fills; a splice copies the pass's values onto the attempt.
 _SUMMARY_CALL_TELEMETRY = (
-    "aux_prompt_tokens", "aux_output_reservation", "aux_provider", "aux_model", "effective_aux_context", "fit_margin",
+    "aux_prompt_tokens", "aux_output_reservation", "aux_provider", "aux_model", "completion_tokens", "reasoning_tokens", "reasoning_effort", "effective_aux_context", "fit_margin",
     "aux_call_duration_ms", "queue_wait_ms", "prompt_build_ms", "time_to_first_progress_ms", "summary_generation_ms",
     "summary_input_chars", "summary_input_sampled_chars", "summary_input_omitted_chars", "summary_input_record_count",
     "summary_input_sampled_record_count", "summary_input_elided_record_count", "fallback_used", "failure_class",

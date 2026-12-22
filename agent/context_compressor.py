@@ -3355,6 +3355,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             self.summary_model or self.model, f"{sum(len(m.get('content') or '') for m in messages):,}",
             _latency_info["prompt_build_ms"],
         )
+        response = None
         try:
             with aux_interrupt_protection():
                 response = call_llm(**call_kwargs)
@@ -3373,6 +3374,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 aux_model=_aux_model,
                 effective_aux_context=self.context_length if route_known and _aux_model == self.model else None,
                 phase_timings=_latency_info,
+                response=response,
+                reasoning_effort=_aux_route.get("reasoning_effort"),
             )
         if self._compression_cancelled():
             raise AuxiliaryExplicitCancellation()
