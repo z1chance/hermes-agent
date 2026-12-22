@@ -2943,6 +2943,16 @@ class _StreamingCall(StreamingWaitMonitor):
         runaway = None
 
         llamacpp = _streams_llamacpp(self.agent)
+        # Loopback custom:basalt never injects echoed proxy SSE mid-stream; keep byte-0
+        # protection intact and skip mid-stream false holds on coding tokens (d/e/i/r/:).
+        try:
+            _basalt_host = base_url_hostname(str(getattr(self.agent, "base_url", "") or ""))
+        except ValueError:
+            _basalt_host = ""
+        loopback_basalt = (
+            str(getattr(self.agent, "provider", "") or "").strip().lower() == "custom:basalt"
+            and _basalt_host in ("127.0.0.1", "localhost", "::1")
+        )
 
         def _open_stream(next_api_kwargs: dict[str, Any]):
             timeout = _httpx.Timeout(connect=conn_cap, read=read_timeout, write=base_timeout, pool=conn_cap)
@@ -3064,7 +3074,9 @@ class _StreamingCall(StreamingWaitMonitor):
                     break
                 if tool_calls_acc:
                     self._route_suppressed_text(delta_content)
-                elif (pending_text_parts or _provider_stream_text_may_be_sse(delta_content)
+                elif (pending_text_parts
+                        or (not (loopback_basalt and self.deltas_were_sent["yes"])
+                            and _provider_stream_text_may_be_sse(delta_content))
                         # A shim cannot follow text already released to the display, so the
                         # whole-content re-join runs only until the first emitted delta.
                         or (not self.deltas_were_sent["yes"] and router_timeout_shim_may_follow("".join(content_parts)))):
