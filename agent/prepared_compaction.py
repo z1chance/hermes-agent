@@ -541,6 +541,10 @@ class PreparedCompaction:
             return True  # another path owns compaction, or history is rewritten every turn
         if self._needs_provider_context or _blocked_for_platform(agent, origin):
             return True
+        from agent.process_transport import is_local_server
+
+        if is_local_server(getattr(agent, "_base_url", None) or getattr(agent, "base_url", ""), getattr(agent, "provider", "")):
+            return True
         if (
             compressor.awaiting_real_usage_after_compression
             or compressor._fallback_compression_streak >= 2
