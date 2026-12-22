@@ -28,7 +28,10 @@ turns the same reconnect released (never past the wait's budget).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+import ipaddress
 import logging
+import math
 import random
 import socket
 import threading
@@ -105,6 +108,9 @@ _CONNECT_FAILURE_TYPES = frozenset({
     "ConnectionRefusedError",
 })
 _DEFAULT_OFFLINE_WAIT_MINUTES = 360.0
+# Loopback servers (e.g. 127.0.0.1:8130) are not remote Wi-Fi hops: cap offline wait
+# so a stopped/crashed local backend cannot hang a turn for 6 hours (0 = fail immediately).
+_DEFAULT_LOCAL_OFFLINE_WAIT_MINUTES = 2.0
 _PROBE_TIMEOUT_S = 2.0
 _DEFAULT_PORTS = {"http": 80, "https": 443, "socks5": 1080, "socks5h": 1080, "socks4": 1080}
 
@@ -119,6 +125,57 @@ def offline_wait_seconds() -> float:
     except (TypeError, ValueError, OSError):
         logger.debug("offline_wait_minutes unreadable; using the default", exc_info=True)
         return _DEFAULT_OFFLINE_WAIT_MINUTES * 60.0
+
+
+def local_offline_wait_seconds() -> float:
+    """``agent.local_offline_wait_minutes`` in seconds (default 2 min; 0 disables local wait)."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        cfg = load_config_readonly()
+        agent_cfg = cfg.get("agent") if isinstance(cfg, Mapping) else None
+        raw = (
+            agent_cfg.get("local_offline_wait_minutes", _DEFAULT_LOCAL_OFFLINE_WAIT_MINUTES)
+            if isinstance(agent_cfg, Mapping)
+            else _DEFAULT_LOCAL_OFFLINE_WAIT_MINUTES
+        )
+        minutes = float(raw)
+        if not math.isfinite(minutes):
+            return _DEFAULT_LOCAL_OFFLINE_WAIT_MINUTES * 60.0
+        seconds = max(minutes, 0.0) * 60.0
+        return seconds if math.isfinite(seconds) else _DEFAULT_LOCAL_OFFLINE_WAIT_MINUTES * 60.0
+    except (TypeError, ValueError, OverflowError, OSError):
+        logger.debug("local_offline_wait_minutes unreadable; using the default", exc_info=True)
+        return _DEFAULT_LOCAL_OFFLINE_WAIT_MINUTES * 60.0
+
+
+def _is_loopback_server(base_url: Any, provider: Any) -> bool:
+    """True for loopback HTTP routes (127.0.0.0/8, ::1, ::ffff:127.0.0.0/8, localhost),
+    excluding external-process providers so LAN/Tailscale Wi-Fi hops keep the remote wait budget."""
+    if not isinstance(base_url, str):
+        return False
+    raw = base_url.strip()
+    if not raw or ("://" in raw and raw.split("://", 1)[0].lower() not in ("http", "https")):
+        return False
+    from hermes_cli.runtime_provider_backends import _is_external_process_provider
+    from utils.urls import base_url_hostname
+
+    if _is_external_process_provider(str(provider or "")):
+        return False
+    try:
+        host = base_url_hostname(raw)
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_loopback
 
 
 def is_connect_failure(api_error: Any) -> bool:
@@ -138,7 +195,10 @@ def first_hop(agent: Any) -> Optional[tuple[str, int]]:
     from agent.process_bootstrap import _get_proxy_for_base_url
     base_url = str(agent.base_url or "")
     target = _get_proxy_for_base_url(base_url) or base_url
-    parts = urlsplit(target if "://" in target else f"//{target}")
+    try:
+        parts = urlsplit(target if "://" in target else f"//{target}")
+    except ValueError:
+        return None
     if parts.scheme and parts.scheme.lower() not in _DEFAULT_PORTS:
         return None  # not a TCP route (http+unix://, ...): nothing to probe
     try:
@@ -246,6 +306,9 @@ def wait_for_network(
     A claimed native Telegram foreground turn's wait is recorded as read-only evidence for its whole span
     (``agent/turn_wait_evidence.py``) and dropped before any exit, the resumed call included."""
     cap_s = offline_wait_seconds()
+    if _is_loopback_server(getattr(agent, "_base_url", None) or getattr(agent, "base_url", ""),
+                           getattr(agent, "provider", "")):
+        cap_s = min(cap_s, local_offline_wait_seconds())
     waited = _retry.offline_waited_s
     if (cap_s <= waited or classified.reason not in TRANSIENT_REASONS or classified.status_code is not None
             or not is_connect_failure(api_error) or _answer_streamed(agent)):
