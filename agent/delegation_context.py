@@ -16,6 +16,8 @@ _DELEGATED_CHILD_CONTEXT: ContextVar[bool] = ContextVar("hermes_delegated_child_
 # The delegation's own id, fixed at entry: compression rotates the child's session id mid-run, and
 # resources scoped to the delegation (execute_code kernels) must keep one owner across rotations.
 _DELEGATION_ID: ContextVar[str] = ContextVar("hermes_delegation_id", default="")
+# Per-delegation memoized synthetic affinity key when delegation_id is blank/whitespace (reset on exit).
+_DELEGATION_AFFINITY_FALLBACK: ContextVar[str] = ContextVar("hermes_delegation_affinity_fallback", default="")
 # Any in-process execution that is NOT the dispatcher-owned worker (cron jobs). Kept separate
 # so delegate_task-specific behaviour (subprocess env scrubbing, its error strings) is unchanged.
 _NON_DISPATCHER_OWNED_CONTEXT: ContextVar[bool] = ContextVar("hermes_non_dispatcher_owned_context", default=False)
@@ -36,12 +38,14 @@ def delegated_child_context(session_id: str | None = None, *, delegation_id: str
     names the delegation for :func:`current_delegation_id` and outlives session id rotations."""
     token = _DELEGATED_CHILD_CONTEXT.set(True)
     id_token = _DELEGATION_ID.set(delegation_id or session_id or "")
+    fallback_token = _DELEGATION_AFFINITY_FALLBACK.set("")
     try:
         from gateway.session_context import scoped_current_session_id  # lazy: it calls is_delegated_child_context()
 
         with scoped_current_session_id(session_id):
             yield
     finally:
+        _DELEGATION_AFFINITY_FALLBACK.reset(fallback_token)
         _DELEGATION_ID.reset(id_token)
         _DELEGATED_CHILD_CONTEXT.reset(token)
 
@@ -54,6 +58,19 @@ def is_delegated_child_context() -> bool:
 def current_delegation_id() -> str:
     """The innermost delegation's id as entered (``""`` outside one), unchanged by compression."""
     return _DELEGATION_ID.get()
+
+
+def delegation_affinity_fallback(factory) -> str:
+    """Return a per-delegation memoized synthetic affinity key when ``delegation_id`` is blank.
+
+    Scoped to the active :func:`delegated_child_context` so one blank-id child reuses a single
+    isolated ``X-Session-ID`` across all its turns while siblings and nested children stay distinct.
+    """
+    key = _DELEGATION_AFFINITY_FALLBACK.get()
+    if not key:
+        key = factory()
+        _DELEGATION_AFFINITY_FALLBACK.set(key)
+    return key
 
 
 def enter_non_dispatcher_owned_context() -> Token[bool]:

@@ -169,6 +169,37 @@ def commandcode_session_headers(
     return {COMMANDCODE_SESSION_HEADER: key}
 
 
+def _delegated_affinity_key(session_id: Optional[str] = None) -> str:
+    """Return a delegated child's own rotation-stable affinity key, or ``""`` outside delegation.
+
+    Without this, ``run_agent._conversation_root_id()`` publishes the parent's root id into the
+    ambient conversation context for subagents, causing custom ``session_affinity_header`` routes
+    (e.g. ``X-Session-ID`` on local Basalt) to collapse parent and child requests onto one session
+    identity. ``nous_portal_tags()`` continues reading ``get_conversation_context()`` unchanged.
+    If ``delegation_id`` is missing or blank inside a delegated child context, memoize one isolated
+    synthetic key per delegation scope rather than falling back to the parent's ``session_id`` or
+    minting a new key on every turn.
+    """
+    try:
+        from agent.delegation_context import (
+            current_delegation_id, delegation_affinity_fallback, is_delegated_child_context,
+        )
+
+        if not is_delegated_child_context():
+            return ""
+        delegation_id = (current_delegation_id() or "").strip()
+    except Exception:
+        return ""
+    if not delegation_id:
+        return delegation_affinity_fallback(lambda: f"delegate-{uuid.uuid4().hex[:16]}")
+    try:
+        from agent.transports.codex import _cache_scope_from_session_id
+
+        return _cache_scope_from_session_id(delegation_id)
+    except Exception:
+        return delegation_id
+
+
 def custom_provider_session_affinity_headers(
     base_url: Optional[str],
     session_id: Optional[str] = None,
@@ -182,7 +213,7 @@ def custom_provider_session_affinity_headers(
         return {}
     if not header:
         return {}
-    key = resolve_affinity_key(session_id)
+    key = _delegated_affinity_key(session_id) or resolve_affinity_key(session_id)
     return {header: key} if key else {}
 
 
